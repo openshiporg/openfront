@@ -1,3 +1,16 @@
+import { Prisma } from '@prisma/client';
+
+// Keystone ids are cuids (`c` + lowercase base36). Anything else can never
+// match a row, so reject it before it reaches the database.
+const ID_PATTERN = /^c[a-z0-9]{20,32}$/;
+const MAX_LIMIT = 100;
+
+function toSafeInt(value: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(n)));
+}
+
 interface GetProductsSortedByPriceArgs {
   countryCode: string;
   limit: number;
@@ -13,6 +26,15 @@ export default async function getProductsSortedByPrice(
   context: any
 ) {
   const prisma = context.prisma;
+
+  if (
+    (collectionId != null && (typeof collectionId !== 'string' || !ID_PATTERN.test(collectionId))) ||
+    (categoryId != null && (typeof categoryId !== 'string' || !ID_PATTERN.test(categoryId)))
+  ) {
+    return { products: [], count: 0 };
+  }
+  const safeLimit = toSafeInt(limit, 12, 0, MAX_LIMIT);
+  const safeOffset = toSafeInt(offset, 0, 0, 1_000_000);
 
   // Build the base where clause for products
   const productWhere: any = {
@@ -65,58 +87,54 @@ export default async function getProductsSortedByPrice(
     };
   }
 
-  // Use raw SQL to properly sort products by their minimum variant price
-  // This query:
-  // 1. Joins products with variants and prices
-  // 2. Filters by region
-  // 3. Groups by product and gets the min price
-  // 4. Orders by that min price
-  const orderDirection = priceOrder === 'asc' ? 'ASC' : 'DESC';
+  // Use raw SQL to properly sort products by their minimum variant price.
+  // SECURITY: every value is a bound parameter (Prisma.sql tagged template);
+  // nothing from the request is ever concatenated into the SQL text.
+  // orderDirection is a whitelisted keyword, never user text.
+  const orderDirection = priceOrder === 'asc' ? Prisma.sql`ASC` : Prisma.sql`DESC`;
 
-  // Build dynamic WHERE conditions
-  let whereConditions = `p."status" = 'published'`;
+  const collectionFilter = collectionId
+    ? Prisma.sql`AND EXISTS (
+        SELECT 1 FROM "_Product_productCollections" ptpc
+        WHERE ptpc."A" = p."id" AND ptpc."B" = ${collectionId}
+      )`
+    : Prisma.empty;
 
-  if (collectionId) {
-    whereConditions += ` AND EXISTS (
-      SELECT 1 FROM "_Product_productCollections" ptpc
-      WHERE ptpc."A" = p."id" AND ptpc."B" = '${collectionId}'
-    )`;
-  }
+  const categoryFilter = categoryId
+    ? Prisma.sql`AND EXISTS (
+        SELECT 1 FROM "_Product_productCategories" ptpc
+        WHERE ptpc."A" = p."id" AND ptpc."B" = ${categoryId}
+      )`
+    : Prisma.empty;
 
-  if (categoryId) {
-    whereConditions += ` AND EXISTS (
-      SELECT 1 FROM "_Product_productCategories" ptpc
-      WHERE ptpc."A" = p."id" AND ptpc."B" = '${categoryId}'
-    )`;
-  }
-
-  // Query to get product IDs sorted by min price
-  const sqlQuery = `
+  const rawResult = await prisma.$queryRaw(Prisma.sql`
     SELECT p."id", MIN(ma."amount") as min_price
     FROM "Product" p
     INNER JOIN "ProductVariant" pv ON pv."product" = p."id"
     INNER JOIN "MoneyAmount" ma ON ma."productVariant" = pv."id"
-    WHERE ma."region" = '${region.id}'
-      AND ${whereConditions}
+    WHERE ma."region" = ${region.id}
+      AND p."status" = 'published'
+      ${collectionFilter}
+      ${categoryFilter}
     GROUP BY p."id"
     ORDER BY min_price ${orderDirection}
-    LIMIT ${limit}
-    OFFSET ${offset}
-  `;
-
-  const rawResult = await prisma.$queryRawUnsafe(sqlQuery);
+    LIMIT ${safeLimit}
+    OFFSET ${safeOffset}
+  `);
 
   // Ensure we have an array
   const sortedProductIds: { id: string; min_price: number }[] = Array.isArray(rawResult) ? rawResult : [];
 
   // Get total count
-  const countRaw = await prisma.$queryRawUnsafe(`
+  const countRaw = await prisma.$queryRaw(Prisma.sql`
     SELECT COUNT(DISTINCT p."id") as count
     FROM "Product" p
     INNER JOIN "ProductVariant" pv ON pv."product" = p."id"
     INNER JOIN "MoneyAmount" ma ON ma."productVariant" = pv."id"
-    WHERE ma."region" = '${region.id}'
-      AND ${whereConditions}
+    WHERE ma."region" = ${region.id}
+      AND p."status" = 'published'
+      ${collectionFilter}
+      ${categoryFilter}
   `);
 
   const countResult: { count: bigint }[] = Array.isArray(countRaw) ? countRaw : [];
