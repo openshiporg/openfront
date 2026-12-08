@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 /**
  * Get the base URL for the application dynamically
  * Works both server-side and client-side without requiring environment variables
+ * (set APP_URL to pin it)
  */
 
 export async function getBaseUrl(): Promise<string> {
@@ -11,26 +12,17 @@ export async function getBaseUrl(): Promise<string> {
     return window.location.origin;
   }
 
-  // Server-side: try to get from headers
-  if (typeof process !== 'undefined') {
-    try {
-      // Import headers from next/headers (only works in app directory)
-      const headersList = await headers();
-      
-      // Try x-forwarded-host first (common in production deployments)
-      const host = headersList.get('x-forwarded-host') || headersList.get('host');
-      const protocol = headersList.get('x-forwarded-proto') || 'https';
-      
-      if (host) {
-        return `${protocol}://${host}`;
-      }
-    } catch (e) {
-      // headers() might not be available in all contexts (e.g., API routes)
-      // Fall through to default
-    }
+  // Server-side: APP_URL when set, else the Host this request arrived on.
+  // X-Forwarded-* headers are never read: any caller can send them.
+  try {
+    const { originFromHeaders } = await import('@/features/keystone/mcp-oauth/core');
+    const origin = originFromHeaders(await headers());
+    if (origin) return origin;
+  } catch (e) {
+    // headers() is not available outside a request; fall through
   }
 
-  // Production fallback - return empty string and let relative URLs work
+  // No request: return empty string and let relative URLs work
   return '';
 }
 

@@ -4,6 +4,7 @@ import { keystoneClient } from "@/features/dashboard/lib/keystoneClient";
 import { redirect } from "next/navigation";
 import { cookies, headers } from "next/headers";
 import crypto from "crypto";
+import { originFromHeaders } from "@/features/keystone/mcp-oauth/core";
 
 interface OAuthInstallParams {
   clientId: string;
@@ -151,13 +152,8 @@ export async function createOAuthToken(
 
     // Advertise the canonical public origin, never Portless/proxy loopback.
     const configuredOrigin = process.env.NEXT_PUBLIC_BACKEND_URL?.trim();
-    const headersList = await headers();
-    const forwardedHost = headersList.get("x-forwarded-host")?.split(",")[0]?.trim();
-    const host = forwardedHost || headersList.get("host") || "localhost:3001";
-    const protocol = headersList.get("x-forwarded-proto")?.split(",")[0]?.trim() || "https";
-    const shopDomain = configuredOrigin
-      ? new URL(configuredOrigin).origin
-      : new URL(`${protocol}://${host}`).origin;
+    const requestOrigin = originFromHeaders(await headers()) || "http://localhost:3001";
+    const shopDomain = configuredOrigin ? new URL(configuredOrigin).origin : requestOrigin;
 
     // Redirect to the callback URL with the authorization code
     const params = new URLSearchParams({
