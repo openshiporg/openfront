@@ -54,7 +54,7 @@ function env({ failTx = false, existing = false, smtp = true, mail } = {}) {
     cart: { update: async () => ({}) },
     address: { findUnique: async () => null },
     notification: { create: async () => ({}) },
-    $queryRaw: async () => [{ next: 1001 }],
+    $queryRaw: async (strings) => { state.sql = strings.join('?'); return [{ next: 1001 }]; },
   };
   const prisma = {
     $transaction: async (fn) => fn(tx),
@@ -92,6 +92,14 @@ test('signed-in checkout: linked, isGuestOrder false, no secretKey', async () =>
   assert.equal(state.orderData.userId, 'u2');
   assert.equal(state.orderData.events.create.data.isGuestOrder, false);
   assert.equal(state.orderData.secretKey, '');
+});
+
+// Issue #7: the number used to be the clock in whole seconds, so same-second orders shared it.
+test('order number is the next value of the database sequence, not the clock', async () => {
+  const { state, sudo, mod } = env();
+  await mod.createOrderFromCartAtomically(cart({ user: MEMBER, shippingAddress: { id: 's', user: MEMBER } }), sudo);
+  assert.match(state.sql, /nextval\('"Order_displayId_seq"'\)/);
+  assert.equal(state.orderData.displayId, 1001);
 });
 
 test('legacy member (hasAccount false but account older than the cart) stays linked', () => {
